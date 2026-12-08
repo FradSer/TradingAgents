@@ -1,0 +1,5 @@
+scopes:
+    - name: cli
+      description: Interactive CLI in cli/ for commands and models; does not cover tradingagents graph or dataflows.
+    - name: ta
+      description: Trading agents package in tradingagents/, covering agents, dataflows, graph, and config; does not cover CLI or assets.
