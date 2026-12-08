@@ -221,3 +221,14 @@ __marimo__/
 # Enterprise env file (secrets) and generated run reports
 .env.enterprise
 reports/
+
+# Project-local artifacts
+results/
+src/
+eval_results/
+eval_data/
+*.csv
+.DS_Store
+
+# git-agent generated files (never track)
+.git-agent/config.local.yml
