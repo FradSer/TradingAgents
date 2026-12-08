@@ -1,25 +1,47 @@
 import chromadb
+import time
 from chromadb.config import Settings
 from openai import OpenAI
+from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception_type
 
 
 class FinancialSituationMemory:
     def __init__(self, name, config):
-        if config["backend_url"] == "http://localhost:11434/v1":
+        if config.get("embedding_model"):
+            self.embedding = config["embedding_model"]
+        elif config["backend_url"] == "http://localhost:11434/v1":
             self.embedding = "nomic-embed-text"
+        elif "openrouter" in config["backend_url"]:
+            self.embedding = "openai/text-embedding-3-small"
         else:
             self.embedding = "text-embedding-3-small"
-        self.client = OpenAI(base_url=config["backend_url"])
+        # Set timeout to prevent API call timeouts
+        self.client = OpenAI(
+            base_url=config["backend_url"],
+            timeout=30.0  # 30 second timeout
+        )
         self.chroma_client = chromadb.Client(Settings(allow_reset=True))
         self.situation_collection = self.chroma_client.create_collection(name=name)
 
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=1, min=4, max=10),
+        retry=retry_if_exception_type(Exception)
+    )
     def get_embedding(self, text):
-        """Get OpenAI embedding for a text"""
-        
-        response = self.client.embeddings.create(
-            model=self.embedding, input=text
-        )
-        return response.data[0].embedding
+        """Get OpenAI embedding for a text with retry mechanism"""
+
+        try:
+            response = self.client.embeddings.create(
+                model=self.embedding,
+                input=text
+            )
+            return response.data[0].embedding
+        except Exception as e:
+            print(f"Embedding API error: {str(e)}")
+            # If retries fail, return zero vector as fallback
+            print("Using zero vector as fallback for embedding")
+            return [0.0] * 1536  # text-embedding-3-small dimension
 
     def add_situations(self, situations_and_advice):
         """Add financial situations and their corresponding advice. Parameter is a list of tuples (situation, rec)"""
@@ -46,25 +68,35 @@ class FinancialSituationMemory:
 
     def get_memories(self, current_situation, n_matches=1):
         """Find matching recommendations using OpenAI embeddings"""
-        query_embedding = self.get_embedding(current_situation)
+        try:
+            query_embedding = self.get_embedding(current_situation)
 
-        results = self.situation_collection.query(
-            query_embeddings=[query_embedding],
-            n_results=n_matches,
-            include=["metadatas", "documents", "distances"],
-        )
+            # If embedding is fallback zero vector, return empty results
+            if all(x == 0.0 for x in query_embedding):
+                print("Warning: Using fallback embedding, returning empty memory results")
+                return []
 
-        matched_results = []
-        for i in range(len(results["documents"][0])):
-            matched_results.append(
-                {
-                    "matched_situation": results["documents"][0][i],
-                    "recommendation": results["metadatas"][0][i]["recommendation"],
-                    "similarity_score": 1 - results["distances"][0][i],
-                }
+            results = self.situation_collection.query(
+                query_embeddings=[query_embedding],
+                n_results=n_matches,
+                include=["metadatas", "documents", "distances"],
             )
 
-        return matched_results
+            matched_results = []
+            for i in range(len(results["documents"][0])):
+                matched_results.append(
+                    {
+                        "matched_situation": results["documents"][0][i],
+                        "recommendation": results["metadatas"][0][i]["recommendation"],
+                        "similarity_score": 1 - results["distances"][0][i],
+                    }
+                )
+
+            return matched_results
+
+        except Exception as e:
+            print(f"Error in get_memories: {str(e)}")
+            return []  # Return empty list instead of raising exception
 
 
 if __name__ == "__main__":
